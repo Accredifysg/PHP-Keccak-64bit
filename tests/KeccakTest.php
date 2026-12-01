@@ -207,23 +207,65 @@ class KeccakTest extends TestCase
     }
 
     /**
-     * Cross-check SHAKE against OpenSSL, a standard implementation independent of kornrunner
-     * and built into PHP (ext-openssl), so it needs no extra dependency. openssl_digest emits
-     * only the default XOF length — 16 bytes for SHAKE128, 32 for SHAKE256 — so this covers the
-     * single-block range; the multi-block path is pinned by the hardcoded vectors above.
+     * SHAKE output of the `openssl` command-line tool, as lowercase hex.
+     *
+     * Not openssl_digest(): since OpenSSL 3.4, SHAKE has no default output length and refuses
+     * to finalise without one, and PHP gives no way to pass it, so openssl_digest() returns
+     * false. The CLI takes the length via -xoflen (OpenSSL 3.0+), which also lets this cover
+     * outputs longer than one block.
+     *
+     * Skips outside CI when no usable OpenSSL CLI is found (e.g. macOS ships LibreSSL as
+     * `openssl`, which lacks -xoflen). In CI it fails instead, so the cross-check can never
+     * be skipped there without anyone noticing.
+     */
+    private function opensslShake(string $input, int $security, int $bytes): string
+    {
+        $process = proc_open(
+            ['openssl', 'dgst', "-shake{$security}", '-xoflen', (string) $bytes, '-binary'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+
+        if (is_resource($process)) {
+            fwrite($pipes[0], $input);
+            fclose($pipes[0]);
+            $stdout = (string) stream_get_contents($pipes[1]);
+            $stderr = trim((string) stream_get_contents($pipes[2]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+
+            if (proc_close($process) === 0 && strlen($stdout) === $bytes) {
+                return bin2hex($stdout);
+            }
+
+            $reason = "openssl dgst -shake{$security} -xoflen {$bytes} failed: {$stderr}";
+        } else {
+            $reason = 'could not start the openssl CLI';
+        }
+
+        if (getenv('CI') === false) {
+            $this->markTestSkipped("{$reason} (needs OpenSSL 3.0+ on PATH)");
+        }
+
+        $this->fail($reason);
+    }
+
+    /**
+     * Cross-check SHAKE against OpenSSL, a standard implementation independent of kornrunner.
+     * Output lengths range over several blocks (rate is 168 bytes for SHAKE128, 136 for
+     * SHAKE256), so this exercises the squeeze loop as well as absorption.
      */
     public function test_shake_matches_openssl_on_random_input(): void
     {
-        foreach (['shake128' => 128, 'shake256' => 256] as $algo => $security) {
-            $bytes = intdiv(strlen((string) openssl_digest('', $algo)), 2);
-
+        foreach ([128, 256] as $security) {
             for ($i = 0; $i < 10; $i++) {
                 $input = $this->randomBytes(4096);
+                $bytes = mt_rand(1, 512);
 
                 $this->assertSame(
-                    openssl_digest($input, $algo),
+                    $this->opensslShake($input, $security, $bytes),
                     Keccak::shake($input, $security, $bytes * 8),
-                    "Mismatch vs OpenSSL for {$algo}, input length ".strlen($input)
+                    "Mismatch vs OpenSSL for shake{$security}, input length ".strlen($input).", output {$bytes} bytes"
                 );
             }
         }

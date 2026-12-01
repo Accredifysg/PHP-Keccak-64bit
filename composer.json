@@ -24,7 +24,6 @@
         "php": "^8.2"
     },
     "require-dev": {
-        "ext-openssl": "*",
         "kornrunner/keccak": "^1.1",
         "laravel/pint": "^1.22",
         "phpstan/phpstan": "^2.1",
